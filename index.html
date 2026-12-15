@@ -1479,17 +1479,20 @@
             </div>
           </div>
 
-          <div class="form-grid-3" style="border-top:1px solid rgba(148,163,184,0.16); padding-top:8px;">
-            <div>
-              <label class="field-label">Bat Crest Image</label>
-              <input id="bat-logo-file" type="file" accept="image/*" style="font-size:10px; width:100%;" />
+          <div style="border-top:1px solid rgba(148,163,184,0.16); padding-top:8px; display:flex; flex-direction:column; gap:8px;">
+            <span class="field-label" style="margin:0;">Logos &amp; Wallpaper (Paste Image URL or Upload File)</span>
+            <div class="form-grid-2">
+              <div>
+                <input id="bat-logo-url-inp" class="studio-input" type="url" placeholder="Bat Logo URL (https://...)" style="margin-bottom:4px; font-size:11px;" />
+                <input id="bat-logo-file" type="file" accept="image/*" style="font-size:10px; width:100%;" />
+              </div>
+              <div>
+                <input id="bowl-logo-url-inp" class="studio-input" type="url" placeholder="Bowl Logo URL (https://...)" style="margin-bottom:4px; font-size:11px;" />
+                <input id="bowl-logo-file" type="file" accept="image/*" style="font-size:10px; width:100%;" />
+              </div>
             </div>
             <div>
-              <label class="field-label">Bowl Crest Image</label>
-              <input id="bowl-logo-file" type="file" accept="image/*" style="font-size:10px; width:100%;" />
-            </div>
-            <div>
-              <label class="field-label">Custom Wallpaper</label>
+              <input id="custom-bg-url-inp" class="studio-input" type="url" placeholder="Custom Background Image URL (https://...)" style="margin-bottom:4px; font-size:11px;" />
               <input id="custom-bg-file" type="file" accept="image/*" style="font-size:10px; width:100%;" />
             </div>
           </div>
@@ -1591,19 +1594,20 @@
         <button class="pill-btn" id="btn-close-cloud" type="button">Close</button>
       </div>
       <p style="font-size:12px; color:#CBD5E1; line-height:1.5;">
-        Everyone connected to the same <strong>Broadcast Room ID</strong> sees identical scores, batters, bowlers, and animations in real time.
+        When hosting on <strong>GitHub Pages</strong> or any external site, paste your Firebase Web Config JSON below once—it will save automatically in your browser and sync scores &amp; image links across all devices in real time.
       </p>
       <div>
         <label class="field-label">Broadcast Room ID (Share across devices &amp; OBS)</label>
         <input id="cloud-room-inp" class="studio-input" type="text" value="live-broadcast-room-1" />
       </div>
       <div>
-        <label class="field-label">Custom Firebase Config JSON (Optional)</label>
+        <label class="field-label">Firebase Config JSON (Required on GitHub Pages)</label>
         <textarea id="cloud-json-inp" class="studio-input" rows="6" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'></textarea>
       </div>
       <div id="cloud-modal-status" style="font-size:11.5px; font-weight:700; color:#6EE7B7;"></div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
-        <button class="pill-btn" id="btn-clear-cloud-json" type="button">Use Default Cloud</button>
+        <button class="pill-btn" id="btn-copy-share-url" type="button">Copy Share Link</button>
+        <button class="pill-btn" id="btn-clear-cloud-json" type="button">Clear Saved JSON</button>
         <button class="pill-btn active" id="btn-save-cloud-json" type="button">Connect &amp; Sync</button>
       </div>
     </div>
@@ -1616,6 +1620,10 @@
     import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const STORAGE_STATE_KEY = "cricket_overlay_saved_state_v1";
+    const STORAGE_FB_CFG_KEY = "cricket_overlay_firebase_cfg_v1";
+    const STORAGE_ROOM_KEY = "cricket_overlay_room_id_v1";
 
     const TEAM_PRESETS = {
       IND: { name: "INDIA", code: "IND", color: "#0B4F9F", accent: "#38BDF8" },
@@ -1697,7 +1705,32 @@
       };
     }
 
-    let state = createDefaultState();
+    function loadInitialState() {
+      const base = createDefaultState();
+      try {
+        const raw = localStorage.getItem(STORAGE_STATE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return { ...base, ...parsed, activeEvent: null };
+        }
+      } catch (e) {
+        console.warn("Local state restore skipped:", e);
+      }
+      return base;
+    }
+
+    function loadSavedFirebaseConfig() {
+      try {
+        const raw = localStorage.getItem(STORAGE_FB_CFG_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    let state = loadInitialState();
     let isUnlocked = false;
     let inAdminView = false;
     let selectedScorecardInnings = "current";
@@ -1714,8 +1747,29 @@
     let hasLocalUnpushedEdits = false;
     let cloudSyncTimer = null;
     const urlParams = new URLSearchParams(window.location.search);
-    let cloudRoomId = (urlParams.get("room") || "live-broadcast-room-1").trim();
-    let customFirebaseConfig = null;
+    let cloudRoomId = (urlParams.get("room") || localStorage.getItem(STORAGE_ROOM_KEY) || "live-broadcast-room-1").trim();
+    let customFirebaseConfig = loadSavedFirebaseConfig();
+
+    // Allow passing base64-encoded Firebase config in URL (?fb=...) so shared links work automatically on GitHub Pages
+    const fbUrlParam = urlParams.get("fb");
+    if (fbUrlParam) {
+      try {
+        const decoded = JSON.parse(atob(fbUrlParam));
+        if (decoded && decoded.apiKey && decoded.projectId) {
+          customFirebaseConfig = decoded;
+          localStorage.setItem(STORAGE_FB_CFG_KEY, JSON.stringify(decoded));
+        }
+      } catch (e) {}
+    }
+
+    function saveStateToLocal() {
+      try {
+        const clean = { ...state, historyStack: [], activeEvent: null };
+        localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(clean));
+      } catch (e) {
+        console.warn("Could not save state to localStorage (quota exceeded):", e);
+      }
+    }
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -1751,11 +1805,8 @@
     }
 
     function getTeamCrestHtml(team) {
-      if (team.logoUrl) {
-        return `<img src="${escapeHtml(team.logoUrl)}" alt="${escapeHtml(team.code)}" />`;
-      }
       const code = escapeHtml((team.code || "TM").slice(0, 4));
-      return `
+      const fallbackSvg = `
         <svg viewBox="0 0 48 48" width="38" height="38" aria-hidden="true">
           <path d="M24 4 L40 10 V24 C40 34 32.5 41 24 44 C15.5 41 8 34 8 24 V10 Z"
                 fill="none" stroke="#FFFFFF" stroke-width="2.5" opacity="0.9"/>
@@ -1763,6 +1814,10 @@
                 font-family="Inter, sans-serif" font-weight="900" font-size="11.5">${code}</text>
         </svg>
       `;
+      if (team.logoUrl) {
+        return `<img src="${escapeHtml(team.logoUrl)}" alt="${code}" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" /><span style="display:none;">${fallbackSvg}</span>`;
+      }
+      return fallbackSvg;
     }
 
     function getStatusLineText() {
@@ -1831,7 +1886,7 @@
     async function initCloudSync() {
       const cfg = getActiveFirebaseConfig();
       if (!cfg) {
-        updateCloudBadge(false, "LOCAL MODE (CLICK CLOUD JSON)");
+        updateCloudBadge(false, "GITHUB/LOCAL (CLICK FOR CLOUD JSON)");
         return;
       }
 
@@ -1894,6 +1949,7 @@
               isApplyingRemote = true;
               const prevEventId = state.activeEvent ? state.activeEvent.id : null;
               state = { ...createDefaultState(), ...parsed };
+              saveStateToLocal();
               if (state.activeEvent && state.activeEvent.id !== prevEventId) {
                 triggerLocalEventTimer(state.activeEvent);
               }
@@ -1928,14 +1984,20 @@
           const safeRoom = (cloudRoomId || "live-broadcast-room-1").replace(/[^a-zA-Z0-9_-]/g, "_");
           const docRef = doc(db, "artifacts", appId, "public", "data", "scoreboard_rooms", safeRoom);
           const cleanState = { ...state, historyStack: [] };
+          const serialized = JSON.stringify(cleanState);
+          if (serialized.length > 900000) {
+            showToast("Image file too large for cloud sync—use an Image URL link instead");
+            return;
+          }
           await setDoc(docRef, {
-            payload: JSON.stringify(cleanState),
+            payload: serialized,
             updatedAt: Date.now(),
             updatedBy: currentUser.uid
           });
           hasLocalUnpushedEdits = false;
         } catch (err) {
           console.error("Cloud push error:", err);
+          showToast("Cloud save failed—check image size or Firebase rules");
         }
       };
       if (immediate) send();
@@ -1944,6 +2006,7 @@
 
     function commitChange(immediate = true) {
       state.updatedAt = Date.now();
+      saveStateToLocal();
       renderAll();
       pushStateToCloud(immediate);
     }
@@ -2679,6 +2742,13 @@
       document.getElementById("target-runs-inp").value = state.targetRuns || 0;
       document.getElementById("match-result-inp").value = state.matchResult || "";
 
+      const batLogoUrlInp = document.getElementById("bat-logo-url-inp");
+      const bowlLogoUrlInp = document.getElementById("bowl-logo-url-inp");
+      const customBgUrlInp = document.getElementById("custom-bg-url-inp");
+      if (batLogoUrlInp) batLogoUrlInp.value = (state.batTeam.logoUrl && !state.batTeam.logoUrl.startsWith("data:")) ? state.batTeam.logoUrl : "";
+      if (bowlLogoUrlInp) bowlLogoUrlInp.value = (state.bowlTeam.logoUrl && !state.bowlTeam.logoUrl.startsWith("data:")) ? state.bowlTeam.logoUrl : "";
+      if (customBgUrlInp) customBgUrlInp.value = (state.customBgUrl && !state.customBgUrl.startsWith("data:")) ? state.customBgUrl : "";
+
       renderSquadEditorList();
     }
 
@@ -2782,6 +2852,38 @@
       } else {
         document.getElementById("pin-error").textContent = "Incorrect PIN. Try again (Default: 1234).";
       }
+    }
+
+    function compressImageToDataUrl(file, maxDim, callback) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const outUrl = file.type === "image/png"
+            ? canvas.toDataURL("image/png")
+            : canvas.toDataURL("image/jpeg", 0.82);
+          callback(outUrl);
+        };
+        img.onerror = () => callback(String(reader.result || ""));
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
     }
 
     function bindAllListeners() {
@@ -3072,35 +3174,52 @@
         commitChange(true);
       });
 
-      function bindImageFileInput(inputId, onDataUrl) {
-        const inp = document.getElementById(inputId);
-        if (!inp) return;
-        inp.addEventListener("change", (e) => {
-          const file = e.target.files && e.target.files[0];
-          if (!file) return;
-          const reader = new FileReader();
-          reader.onload = () => {
-            onDataUrl(String(reader.result || ""));
-          };
-          reader.readAsDataURL(file);
-        });
-      }
+      // URL Link Inputs for Logos & Custom Background (works cleanly with Chess.com / external image links)
+      document.getElementById("bat-logo-url-inp").addEventListener("change", (e) => {
+        state.batTeam.logoUrl = e.target.value.trim();
+        commitChange(true);
+        showToast(state.batTeam.logoUrl ? "Batting crest URL applied" : "Batting crest cleared");
+      });
+      document.getElementById("bowl-logo-url-inp").addEventListener("change", (e) => {
+        state.bowlTeam.logoUrl = e.target.value.trim();
+        commitChange(true);
+        showToast(state.bowlTeam.logoUrl ? "Bowling crest URL applied" : "Bowling crest cleared");
+      });
+      document.getElementById("custom-bg-url-inp").addEventListener("change", (e) => {
+        state.customBgUrl = e.target.value.trim();
+        if (state.customBgUrl) state.stageTheme = "custom";
+        commitChange(true);
+        showToast(state.customBgUrl ? "Custom background URL applied" : "Custom background cleared");
+      });
 
-      bindImageFileInput("bat-logo-file", (url) => {
-        state.batTeam.logoUrl = url;
-        commitChange(true);
-        showToast("Batting crest updated");
+      // File Upload Inputs (compressed so they sync across devices in Firestore)
+      document.getElementById("bat-logo-file").addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        compressImageToDataUrl(file, 160, (url) => {
+          state.batTeam.logoUrl = url;
+          commitChange(true);
+          showToast("Batting crest uploaded & synced");
+        });
       });
-      bindImageFileInput("bowl-logo-file", (url) => {
-        state.bowlTeam.logoUrl = url;
-        commitChange(true);
-        showToast("Bowling crest updated");
+      document.getElementById("bowl-logo-file").addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        compressImageToDataUrl(file, 160, (url) => {
+          state.bowlTeam.logoUrl = url;
+          commitChange(true);
+          showToast("Bowling crest uploaded & synced");
+        });
       });
-      bindImageFileInput("custom-bg-file", (url) => {
-        state.customBgUrl = url;
-        state.stageTheme = "custom";
-        commitChange(true);
-        showToast("Custom stage background applied");
+      document.getElementById("custom-bg-file").addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        compressImageToDataUrl(file, 960, (url) => {
+          state.customBgUrl = url;
+          state.stageTheme = "custom";
+          commitChange(true);
+          showToast("Custom wallpaper uploaded & synced");
+        });
       });
 
       const wizardModal = document.getElementById("wizard-modal");
@@ -3178,14 +3297,28 @@
         document.getElementById("cloud-room-inp").value = cloudRoomId;
         document.getElementById("cloud-json-inp").value = customFirebaseConfig ? JSON.stringify(customFirebaseConfig, null, 2) : "";
         document.getElementById("cloud-modal-status").textContent = currentUser
-          ? `Connected as UID: ${currentUser.uid}`
-          : "Using default environment cloud or enter custom Firebase config JSON.";
+          ? `Connected to Room "${cloudRoomId}" (UID: ${currentUser.uid})`
+          : "Paste your Firebase Config JSON to sync across GitHub Pages & all devices.";
         cloudModal.classList.add("open");
       };
 
       document.getElementById("cloud-status-pill").addEventListener("click", openCloudModal);
       document.getElementById("btn-open-cloud-modal").addEventListener("click", openCloudModal);
       document.getElementById("btn-close-cloud").addEventListener("click", () => cloudModal.classList.remove("open"));
+
+      document.getElementById("btn-copy-share-url").addEventListener("click", async () => {
+        const shareUrl = new URL(window.location.href);
+        shareUrl.searchParams.set("room", cloudRoomId);
+        if (customFirebaseConfig) {
+          shareUrl.searchParams.set("fb", btoa(JSON.stringify(customFirebaseConfig)));
+        }
+        try {
+          await navigator.clipboard.writeText(shareUrl.toString());
+          showToast("Shareable Room Link copied!");
+        } catch (e) {
+          showToast("Room ID: " + cloudRoomId);
+        }
+      });
 
       document.getElementById("btn-save-cloud-json").addEventListener("click", async () => {
         const roomVal = document.getElementById("cloud-room-inp").value.trim() || "live-broadcast-room-1";
@@ -3198,12 +3331,14 @@
               return;
             }
             customFirebaseConfig = parsed;
+            localStorage.setItem(STORAGE_FB_CFG_KEY, JSON.stringify(parsed));
           } catch (e) {
             showToast("Invalid Firebase JSON syntax");
             return;
           }
         }
         cloudRoomId = roomVal;
+        localStorage.setItem(STORAGE_ROOM_KEY, cloudRoomId);
         cloudModal.classList.remove("open");
         await initCloudSync();
         showToast(`Connected to Cloud Room: ${cloudRoomId}`);
@@ -3211,10 +3346,11 @@
 
       document.getElementById("btn-clear-cloud-json").addEventListener("click", async () => {
         customFirebaseConfig = null;
+        localStorage.removeItem(STORAGE_FB_CFG_KEY);
         document.getElementById("cloud-json-inp").value = "";
         cloudModal.classList.remove("open");
         await initCloudSync();
-        showToast("Reconnected to default cloud");
+        showToast("Cleared saved Firebase JSON");
       });
     }
 
