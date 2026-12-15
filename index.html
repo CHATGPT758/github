@@ -1710,8 +1710,11 @@
     let currentUser = null;
     let unsubscribeSnapshot = null;
     let isApplyingRemote = false;
+    let hasReceivedInitialSnapshot = false;
+    let hasLocalUnpushedEdits = false;
     let cloudSyncTimer = null;
-    let cloudRoomId = "live-broadcast-room-1";
+    const urlParams = new URLSearchParams(window.location.search);
+    let cloudRoomId = (urlParams.get("room") || "live-broadcast-room-1").trim();
     let customFirebaseConfig = null;
 
     function escapeHtml(str) {
@@ -1832,6 +1835,8 @@
         return;
       }
 
+      hasReceivedInitialSnapshot = false;
+
       try {
         if (unsubscribeSnapshot) {
           unsubscribeSnapshot();
@@ -1869,12 +1874,21 @@
         unsubscribeSnapshot = onSnapshot(
           docRef,
           (snap) => {
+            const isFirst = !hasReceivedInitialSnapshot;
+            hasReceivedInitialSnapshot = true;
+
             if (!snap.exists()) {
               pushStateToCloud(true);
               return;
             }
             const remoteData = snap.data();
             if (!remoteData || !remoteData.payload) return;
+
+            if (isFirst && hasLocalUnpushedEdits) {
+              pushStateToCloud(true);
+              return;
+            }
+
             try {
               const parsed = JSON.parse(remoteData.payload);
               isApplyingRemote = true;
@@ -1902,7 +1916,11 @@
     }
 
     function pushStateToCloud(immediate = false) {
-      if (isApplyingRemote || !db || !currentUser) return;
+      if (isApplyingRemote) return;
+      if (!db || !currentUser || !hasReceivedInitialSnapshot) {
+        hasLocalUnpushedEdits = true;
+        return;
+      }
       clearTimeout(cloudSyncTimer);
       const send = async () => {
         try {
@@ -1915,12 +1933,13 @@
             updatedAt: Date.now(),
             updatedBy: currentUser.uid
           });
+          hasLocalUnpushedEdits = false;
         } catch (err) {
           console.error("Cloud push error:", err);
         }
       };
       if (immediate) send();
-      else cloudSyncTimer = setTimeout(send, 220);
+      else cloudSyncTimer = setTimeout(send, 180);
     }
 
     function commitChange(immediate = true) {
